@@ -1,4 +1,4 @@
-const CACHE = "libro-obras-v5";
+const CACHE = "libro-obras-v6";
 const ASSETS = [
   "index.html",
   "manifest.json",

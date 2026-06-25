@@ -242,6 +242,15 @@
               <button data-paga="tincho">Tincho</button>
             </div>
           </div>
+          <div id="fuenteField" style="display:none">
+            <label>De dónde viene el ingreso</label>
+            <div class="seg" id="segFuente">
+              <button data-fuente="externo" class="on">Cuota ext.</button>
+              <button data-fuente="marce">Marce</button>
+              <button data-fuente="tincho">Tincho</button>
+              <button data-fuente="credito">Crédito</button>
+            </div>
+          </div>
         </div>
         <div class="actions">
           <button class="btn" id="add">Asentar</button>
@@ -290,6 +299,7 @@ const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 
 let data=load();
 let tipo="egreso",paga="split",ccy="ARS";
+let fuente="externo";  // fuente del ingreso: externo|marce|tincho|credito
 let editId=null;  // id del asiento en edición, o null
 
 function load(){
@@ -368,14 +378,24 @@ function seg(id,cb){document.getElementById(id).addEventListener("click",e=>{
   b.classList.add("on");cb(b);});}
 seg("segTipo",b=>{tipo=b.dataset.tipo;toggleTipo();updateSim();});
 seg("segPaga",b=>{paga=b.dataset.paga;updateSim();});
+seg("segFuente",b=>{fuente=b.dataset.fuente;document.getElementById("formHint").textContent=fuenteHint();updateSim();});
 seg("segCcy",b=>{ccy=b.dataset.ccy;updateSim();});
 
 function toggleTipo(){
   const ext=tipo==="externo";
   document.getElementById("pagaField").style.display=ext?"none":"";
-  document.getElementById("formHint").textContent=ext
-    ?"Cuota 50/50: primero cancela la deuda pendiente, el resto entra al pozo."
-    :"Se cubre del pozo primero; el faltante lo pone quien elijas (si es uno solo, el otro le debe la mitad).";
+  document.getElementById("fuenteField").style.display=ext?"":"none";
+  if(!ext){
+    document.getElementById("formHint").textContent=
+      "Se cubre del pozo primero; el faltante lo pone quien elijas (si es uno solo, el otro le debe la mitad).";
+  }else{
+    document.getElementById("formHint").textContent=fuenteHint();
+  }
+}
+function fuenteHint(){
+  if(fuente==="externo")return "Cuota de un externo: 50/50, cancela deuda pendiente y el resto va al pozo.";
+  if(fuente==="credito")return "Crédito/préstamo: entra al pozo, no mueve el saldo entre socios.";
+  return "Aporte propio de "+(fuente==="marce"?"Marce":"Tincho")+": va al pozo y sube su haber (el otro le debe la mitad).";
 }
 document.getElementById("fecha").value=new Date().toISOString().slice(0,10);
 document.getElementById("monto").addEventListener("input",updateSim);
@@ -392,8 +412,9 @@ document.getElementById("add").addEventListener("click",()=>{
     const mov=data.movs.find(m=>m.id===editId);
     if(mov){
       mov.fecha=fecha;mov.monto=monto;mov.ccy=ccy;mov.tipo=tipo;
-      mov.concepto=concepto||(tipo==="egreso"?"(sin detalle)":"Cuota de obra");
-      if(tipo==="egreso")mov.paga=paga;else delete mov.paga;
+      mov.concepto=concepto||(tipo==="egreso"?"(sin detalle)":"Ingreso");
+      if(tipo==="egreso"){mov.paga=paga;delete mov.fuente;}
+      else{mov.fuente=fuente;delete mov.paga;}
     }
     exitEdit();save();render();
     return;
@@ -404,7 +425,8 @@ document.getElementById("add").addEventListener("click",()=>{
     mov.concepto=concepto||"(sin detalle)";
     mov.paga=paga;
   }else{
-    mov.concepto=concepto||"Cuota de obra";
+    mov.concepto=concepto||"Ingreso";
+    mov.fuente=fuente;
   }
   data.movs.push(mov);save();render();
   document.getElementById("monto").value="";
@@ -419,13 +441,14 @@ function setSeg(id,val,attr){
 function enterEdit(id){
   const m=data.movs.find(x=>x.id===id);if(!m)return;
   editId=id;
-  tipo=m.tipo; ccy=m.ccy; paga=m.paga||"split";
+  tipo=m.tipo; ccy=m.ccy; paga=m.paga||"split"; fuente=m.fuente||"externo";
   document.getElementById("fecha").value=m.fecha;
   document.getElementById("monto").value=m.monto;
-  document.getElementById("concepto").value=(m.concepto==="(sin detalle)"||m.concepto==="Cuota de obra")?"":m.concepto;
+  document.getElementById("concepto").value=(m.concepto==="(sin detalle)"||m.concepto==="Ingreso"||m.concepto==="Cuota de obra")?"":m.concepto;
   setSeg("segTipo",tipo,"tipo");
   setSeg("segCcy",ccy,"ccy");
   setSeg("segPaga",paga,"paga");
+  setSeg("segFuente",fuente,"fuente");
   toggleTipo();
   document.getElementById("add").textContent="Guardar cambios";
   document.getElementById("cancelEdit").style.display="";
@@ -457,10 +480,21 @@ function engine(movsAll,C){
   let pozo=0,debt=0,mBolsillo=0,tBolsillo=0,totalGasto=0,totalIngreso=0;
   for(const m of list){
     if(m.tipo==="externo"){
-      totalIngreso+=m.monto;let monto=m.monto;
-      if(debt>0){const p=Math.min(debt,monto);debt-=p;monto-=p;}
-      else if(debt<0){const p=Math.min(-debt,monto);debt+=p;monto-=p;}
-      pozo+=monto;continue;
+      totalIngreso+=m.monto;
+      const src=m.fuente||"externo";
+      if(src==="externo"){
+        let monto=m.monto;
+        if(debt>0){const p=Math.min(debt,monto);debt-=p;monto-=p;}
+        else if(debt<0){const p=Math.min(-debt,monto);debt+=p;monto-=p;}
+        pozo+=monto;
+      }else if(src==="credito"){
+        pozo+=m.monto; // no toca saldo
+      }else if(src==="marce"){
+        pozo+=m.monto;mBolsillo+=m.monto;debt-=m.monto/2; // aporte propio de Marce
+      }else if(src==="tincho"){
+        pozo+=m.monto;tBolsillo+=m.monto;debt+=m.monto/2; // aporte propio de Tincho
+      }
+      continue;
     }
     totalGasto+=m.monto;let restante=m.monto;
     const delPozo=Math.min(pozo,restante);pozo-=delPozo;restante-=delPozo;
@@ -517,15 +551,26 @@ function updateSim(){
   if(!monto||monto<=0){body.innerHTML='<div class="sim-empty">Escribí un monto para ver la cascada.</div>';return;}
 
   if(tipo==="externo"){
-    // simular cuota: cuánto cancela deuda, cuánto va al pozo
-    let resto=monto,cancela=0;
-    if(cNow.debt>0){cancela=Math.min(cNow.debt,resto);resto-=cancela;}
-    else if(cNow.debt<0){cancela=Math.min(-cNow.debt,resto);resto-=cancela;}
-    const after=engine(movs.concat([{id:"sim",fecha:simFecha,ccy,tipo:"externo",monto}]),ccy);
+    const after=engine(movs.concat([{id:"sim",fecha:simFecha,ccy,tipo:"externo",monto,fuente}]),ccy);
     const fa=saldoFrase(after.debt);
-    body.innerHTML=
-      '<div class="sim-step"><span>Cancela deuda pendiente</span><span class="v">'+fmt(cancela,ccy)+'</span></div>'+
-      '<div class="sim-step"><span>Entra al pozo</span><span class="v pozo">'+fmt(resto,ccy)+'</span></div>'+
+    let pasos="";
+    if(fuente==="externo"){
+      let resto=monto,cancela=0;
+      if(cNow.debt>0){cancela=Math.min(cNow.debt,resto);resto-=cancela;}
+      else if(cNow.debt<0){cancela=Math.min(-cNow.debt,resto);resto-=cancela;}
+      pasos='<div class="sim-step"><span>Cancela deuda pendiente</span><span class="v">'+fmt(cancela,ccy)+'</span></div>'+
+            '<div class="sim-step"><span>Entra al pozo</span><span class="v pozo">'+fmt(resto,ccy)+'</span></div>';
+    }else if(fuente==="credito"){
+      pasos='<div class="sim-step"><span>Entra al pozo (crédito)</span><span class="v pozo">'+fmt(monto,ccy)+'</span></div>'+
+            '<div class="sim-step"><span>Saldo entre socios</span><span class="v zero">no cambia</span></div>';
+    }else{
+      const quien=fuente==="marce"?"Marce":"Tincho";
+      const otro=fuente==="marce"?"Tincho":"Marce";
+      pasos='<div class="sim-step"><span>Aporte propio de '+quien+'</span><span class="v pozo">'+fmt(monto,ccy)+'</span></div>'+
+            '<div class="sim-step"><span>Sube el haber de '+quien+'</span><span class="v">'+fmt(monto/2,ccy)+'</span></div>'+
+            '<div class="sim-step"><span>'+otro+' le pasa a deber</span><span class="v neg">'+fmt(monto/2,ccy)+'</span></div>';
+    }
+    body.innerHTML=pasos+
       '<div class="sim-result">Queda: '+(fa?(fa.deudor+" debe "+fmt(Math.abs(after.debt),ccy)):"a mano")+
       ' · Pozo '+fmt(after.pozo,ccy)+'</div>';
     return;
@@ -589,7 +634,10 @@ function render(){
     if(m.id===editId)tr.style.outline="2px solid var(--marce)";
     let falC,tipoTxt;
     if(m.tipo==="externo"){
-      tipoTxt="Cuota";falC='<span class="tag ext">ingreso 50/50</span>';
+      const src=m.fuente||"externo";
+      if(src==="externo"){tipoTxt="Cuota";falC='<span class="tag ext">cuota 50/50</span>';}
+      else if(src==="credito"){tipoTxt="Crédito";falC='<span class="tag split">crédito</span>';}
+      else{tipoTxt="Aporte";falC='<span class="tag '+src+'">de '+(src==="marce"?"Marce":"Tincho")+'</span>';}
     }else{
       tipoTxt="Egreso";
       falC=m.paga==="split"?'<span class="tag split">50/50</span>'
@@ -622,10 +670,10 @@ function escapeHtml(s){return s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">
 document.getElementById("exportCsv").addEventListener("click",()=>{
   const nameOf=id=>{const o=data.obras.find(x=>x.id===id);return o?o.nombre:"";};
   const movs=scopedMovs();
-  const head=["obra","fecha","concepto","tipo","moneda","faltante_lo_pone","monto"];
+  const head=["obra","fecha","concepto","tipo","moneda","fuente_ingreso","paga_egreso","monto"];
   const lines=[head.join(";")];
   for(const m of movs)lines.push(['"'+nameOf(m.obraId).replace(/"/g,'""')+'"',m.fecha,
-    '"'+(m.concepto||"").replace(/"/g,'""')+'"',m.tipo,m.ccy,m.paga||"",m.monto].join(";"));
+    '"'+(m.concepto||"").replace(/"/g,'""')+'"',m.tipo,m.ccy,m.fuente||"",m.paga||"",m.monto].join(";"));
   const blob=new Blob([lines.join("\n")],{type:"text/csv"});
   const a=document.createElement("a");a.href=URL.createObjectURL(blob);
   a.download=(data.view==="all"?"libro-obras-consolidado":"libro-"+curObra().nombre)+".csv";a.click();
